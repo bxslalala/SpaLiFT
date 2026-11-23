@@ -1,0 +1,32 @@
+# Python and build products
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+.venv/
+.venvs/
+
+# Research inputs, model weights and generated outputs
+data/*
+outputs/
+*.h5ad
+*.h5
+*.hdf5
+*.pt
+*.pth
+*.ckpt
+*.npz
+*.npy
+*.log
+
+# Local credentials and editor state
+.env
+.env.*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

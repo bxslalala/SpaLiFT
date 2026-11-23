@@ -1,0 +1,43 @@
+contexts:
+- slice: '11'
+  modality: rna
+  path: ../data/11_S1_spatial_rna.h5ad
+- slice: '11'
+  modality: atac
+  path: ../data/11_S1_genescore_spatial_rna.h5ad
+- slice: '13'
+  modality: rna
+  path: ../data/13_S1_spatial_rna.h5ad
+- slice: '13'
+  modality: atac
+  path: ../data/13_S1_genescore_spatial_rna.h5ad
+- slice: '18'
+  modality: rna
+  path: ../data/18_S1_spatial_rna.h5ad
+- slice: '18'
+  modality: atac
+  path: ../data/18_S1_genescore_spatial_rna.h5ad
+output_dir: ../outputs/bridge
+device: cuda
+seed: 42
+latent_dim: 64
+hidden_dims:
+- 512
+- 256
+heads: 4
+batch_size: 16
+pair_chunk_size: 16
+epochs: 30
+steps_per_epoch: 30
+learning_rate: 0.0001
+peak_scale: 0.5
+eps: 0.001
+reverse_steps: 128
+validation_fraction: 0.2
+validation_batches: 2
+task_weights:
+  reconstruction: 1.0
+  masked: 1.0
+  cross_modal: 1.0
+  cross_slice: 1.0
+  multi_slice_multi_omics: 1.0

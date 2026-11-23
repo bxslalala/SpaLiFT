@@ -1,0 +1,56 @@
+contexts:
+- slice: '11'
+  modality: rna
+  path: ../data/11_S1_spatial_rna.h5ad
+- slice: '11'
+  modality: atac
+  path: ../data/11_S1_genescore_spatial_rna.h5ad
+- slice: '13'
+  modality: rna
+  path: ../data/13_S1_spatial_rna.h5ad
+- slice: '13'
+  modality: atac
+  path: ../data/13_S1_genescore_spatial_rna.h5ad
+- slice: '18'
+  modality: rna
+  path: ../data/18_S1_spatial_rna.h5ad
+- slice: '18'
+  modality: atac
+  path: ../data/18_S1_genescore_spatial_rna.h5ad
+output_dir: ../outputs/clustering_global
+seed: 42
+device: cuda
+latent_dim: 64
+hidden_dims:
+- 512
+- 256
+heads: 4
+batch_size: 64
+pair_chunk_size: 64
+epochs: 20
+steps_per_epoch: 30
+learning_rate: 0.0003
+weight_decay: 1.0e-05
+validation_fraction: 0.2
+test_fraction: 0.2
+split_seed: 20260929
+full_pass: true
+endpoint_weight: 1.0
+pair_contrastive_weight: 0.1
+contrastive_temperature: 0.2
+generation_diagnostics: false
+local_score_skip: false
+encoder_hvg_count: 3000
+hvg_reconstruction_weight: 0.5
+validation_batches: 6
+mask_fraction: 0.2
+peak_scale: 0.5
+eps: 0.001
+reverse_steps: 64
+max_rows: null
+max_features: null
+target_sum: 10000.0
+task_weights:
+  reconstruction: 1.0
+  masked: 0.5
+  cross_modal: 1.0
