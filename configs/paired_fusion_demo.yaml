@@ -1,0 +1,13 @@
+# Synthetic CPU demonstration. Paths are relative to this file.
+rna_path: ../data/demo/a_rna.h5ad
+atac_path: ../data/demo/a_atac.h5ad
+output_dir: ../outputs/paired_fusion_demo
+latent_dim: 64
+hidden_dims: [64, 32]
+hvg_count: 16
+batch_size: 16
+molecular_epochs: 2
+spatial_epochs: 1
+kl_warmup_epochs: 1
+validation_interval: 1
+threads: 2

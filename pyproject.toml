@@ -25,6 +25,10 @@ clustering = [
   "leidenalg>=0.10.2,<0.11",
   "threadpoolctl>=3.6,<4",
 ]
+paired-fusion = [
+  "scikit-learn>=1.1.3,<2",
+  "matplotlib>=3.6,<4",
+]
 
 [project.scripts]
 spalift = "spalift.cli:main"

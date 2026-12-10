@@ -104,6 +104,50 @@ The clustering extension adds training-feature selection, endpoint reconstructio
 
 See the [clustering guide](https://bxslalala.github.io/SpaLiFT-Tutorial/clustering.html) for a runnable example.
 
+## Spot-specific RNA and ATAC fusion weights
+
+The P22 analysis in Fig. 4f uses the [PairedFusionV2 workflow](src/spalift/paired_fusion).
+For each observed modality at a spot, a shared network scores the encoder's
+posterior mean, log variance and log-transformed library size. The gate applies
+a softmax over the observed modalities and takes a weighted sum of the
+posterior means. The gate receives gradients from joint reconstruction and
+fusion contrastive alignment. The weighted sum has the same dimension as
+each modality's posterior mean. The clustering workflow in
+`spalift.clustering` concatenates scaled modality blocks using a shared
+coefficient.
+
+Install the workflow and run the CPU demonstration from the repository root:
+
+```bash
+python -m pip install -e ".[paired-fusion]"
+python examples/make_demo_data.py
+python -m spalift.paired_fusion --config configs/paired_fusion_demo.yaml --device cpu
+```
+
+For study data, copy the example YAML to a new file and set the paired input
+paths, training settings and output directory for the analysis. YAML paths
+are relative to the configuration file. The two H5AD files must share ordered
+spot and gene identifiers and identical `obsm['spatial']` coordinates. The ATAC
+gene-score file must contain the Boolean
+`var['genescore_annotation_available']` and a `layers['spatial_rna']` matrix
+identical to the RNA file's `X`. The demonstration uses synthetic profiles
+and a short training schedule.
+
+The full training run writes `embedding.npz`, which contains `obs_names` and
+the two-column `gate_weights` array in RNA, ATAC order. To plot the gates, use
+the corresponding cluster assignment CSV with columns `spot_id` and
+`cluster`. Each spot must appear exactly once in both inputs:
+
+```bash
+python examples/plot_modality_weights.py --embedding path/to/embedding.npz --clusters path/to/clusters.csv --output-csv path/to/weights.csv --output-figure path/to/weights.pdf
+```
+
+The script joins weights and labels by spot identifier and plots the observed
+weight distributions by cluster. Recreating the study panel requires the
+original P22 weight archive and C1–C14 labels or the P22 data, settings and
+corresponding labels. This repository provides the implementation and
+synthetic example.
+
 ## Repository layout
 
 ```text

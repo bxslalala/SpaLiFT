@@ -35,8 +35,11 @@ def main():
             data.obs_names = [f"{sid}_spot_{i:02d}" for i in range(24)]
             data.var_names = [f"gene_{i:02d}" for i in range(32)]
             data.obsm["spatial"] = coordinates.astype(np.float64)
-            if modality == "atac":
+            if modality == "rna":
+                paired_rna = data.X.copy()
+            else:
                 data.var["genescore_annotation_available"] = np.ones(32, dtype=bool)
+                data.layers["spatial_rna"] = paired_rna
             data.uns["description"] = "Artificial SpaLIFT software demonstration; not biological data."
             path = args.output_dir / f"{sid}_{modality}.h5ad"
             data.write_h5ad(path)
