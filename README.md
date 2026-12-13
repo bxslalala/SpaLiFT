@@ -51,36 +51,47 @@ Training and exports refuse to overwrite existing destinations. For another trai
 spalift train --config configs/demo.yaml --output-dir outputs/demo_repeat
 ```
 
-## S2-reference prediction with Pij
+## Missing-modality prediction with two S1 references
 
-Use [the S2 predictor](src/spalift/s2_reference_prediction) to train one
+Use [the S1 predictor](src/spalift/s1_reference_prediction) to train one
 direction and one seed per run. The following short CPU examples create
 synthetic data and train both directions separately.
 
 ```bash
-python examples/make_demo_data.py --s2
-python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction rna_to_atac --output-dir outputs/s2_rna_to_atac --device cpu --warmup 0 --max-updates 8 --validation-interval 4
-python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction atac_to_rna --output-dir outputs/s2_atac_to_rna --device cpu --warmup 0 --max-updates 8 --validation-interval 4
+python examples/make_demo_data.py --s1
+python -m spalift.s1_reference_prediction --data-dir data/s1_demo --direction rna_to_atac --output-dir outputs/s1_rna_to_atac --device cpu --warmup 0 --max-updates 8 --validation-interval 8
+python -m spalift.s1_reference_prediction --data-dir data/s1_demo --direction atac_to_rna --output-dir outputs/s1_atac_to_rna --device cpu --warmup 0 --max-updates 8 --validation-interval 8
 ```
 
-Each direction reads seven H5AD files. Paired samples supply both modalities.
-The query supplies only the observed source modality, even if its target
-file is present. Use `<sample>_spatial_rna.h5ad` for RNA and
+The demo creates six S1 files in total. Each direction reads **five** files.
+Each of the other two stages supplies paired RNA and ATAC gene scores.
+The query supplies only its observed modality, even if the target file is
+present. No same-stage reference is used. Use `<sample>_spatial_rna.h5ad` for RNA and
 `<sample>_genescore_spatial_rna.h5ad` for ATAC gene scores. Each paired
 sample needs at least five occupied blocks on a 4 × 4 spatial grid.
 
-| Direction | Paired samples | Query source | Target candidates for Pij |
+| Direction | Paired S1 references | Query source | Withheld in this run |
 | --- | --- | --- | --- |
-| `rna_to_atac` | 11_S1, 18_S1, 13_S2 | 13_S1 RNA | 13_S2 ATAC |
-| `atac_to_rna` | 11_S1, 13_S1, 18_S2 | 18_S1 ATAC | 18_S2 RNA |
+| `rna_to_atac` | 11_S1, 18_S1 | 13_S1 RNA | 13_S1 ATAC |
+| `atac_to_rna` | 11_S1, 13_S1 | 18_S1 ATAC | 18_S1 RNA |
 
-The S2 predictor enables Pij-weighted cross-slice denoising score matching
+These are two independent fits. The withheld modality in one run is observed
+on a paired reference in the other. Each run fits its own preprocessing,
+feature selection and model. Source preprocessing and self-reconstruction
+include all query inputs. Target preprocessing and the target support mask
+use only the reference training blocks. The trainer samples each reference
+with probability 0.5 for paired supervision and gives each reference a weight
+of 0.5 in validation. Earlier three-reference checkpoints are incompatible.
+
+The S1 predictor enables Pij-weighted cross-slice denoising score matching
 (DSM) by default. Both the CLI and Python `train_task` use a weight of
 `0.05`. To disable this term, pass `--pij-weight 0` or `pij_weight=0`.
 Paired supervision remains active in both cases. Every fourth update after
-warmup, the trainer independently draws up to eight query spots and eight
-S2 training spots. The mean of four row-normalized attention heads gives
-the pair weights. The extra term is
+warmup, the trainer alternates between the two references in the order
+listed above. It independently samples up to eight query source spots and
+up to eight target-modality training spots from that reference. Each batch
+therefore has a single target slice. The mean of four row-normalized
+attention heads gives the pair weights. The extra term is
 `pij_weight * sum(Pij * loss_ij) / sum(Pij)`. Gradients update both query
 and key projections.
 
@@ -96,6 +107,56 @@ endpoint decoder uses only query source profiles at prediction time.
 `prediction.h5ad` retains the query spot order and coordinates. Its `X`
 contains nonnegative predictions on the log1p scale at a library size of
 10,000. Unavailable genes and genes with no training signal are set to zero.
+
+### Optional H&E features for cross-slice correspondence
+
+Omit `--he-manifest` for the original molecular-only run. To try image input
+with synthetic RGB tiles and a known spot-to-pixel mapping, run from this repository.
+
+```bash
+python -m pip install -e ".[histology]"
+python examples/make_demo_data.py --s1 --he --output-dir data/s1_he
+python -m spalift.s1_reference_prediction --data-dir data/s1_he --he-manifest data/s1_he/he.json --direction rna_to_atac --output-dir outputs/s1_he --device cpu --warmup 0 --max-updates 8 --validation-interval 8
+```
+
+For registered tissue images, create a JSON manifest keyed by slice ID. Paths
+are relative to the manifest. Supply the query S1 and both reference S1 slices.
+Use the same feature definition and column order across all slices.
+
+```json
+{
+  "11_S1": {"image": "11_S1.jpg", "pixels": "11_S1.npz"},
+  "13_S1": {"image": "13_S1.jpg", "pixels": "13_S1.npz"},
+  "18_S1": {"image": "18_S1.jpg", "pixels": "18_S1.npz"}
+}
+```
+
+* Save registered centers with `np.savez(path, spot_ids=np.asarray(ids, dtype=str), xy=xy)`.
+  Each row of `xy` gives zero-based pixel coordinates (column, row) from the top left.
+  For axis-aligned registration, replace `"pixels": "11_S1.npz"` with
+  `"scale": [sx, sy], "offset": [dx, dy]` using measured numbers. Centers are
+  `round(scale * spatial_xy + offset)`. Use `"scale": 1` only for pixel coordinates.
+  Array indices alone do not establish registration.
+* The default `patch_size` is 32 pixels. Choose an even side length. Each of four
+  quadrants contributes the RGB means and standard deviations in [0, 1] units
+  for 24 features. Edge pixels are repeated. Out-of-image centers raise an error.
+* To use precomputed descriptors, supply `{"features": "11_S1_features.npz"}` per slice.
+  Save `spot_ids` and a finite `features` matrix of shape `(spots, he_dim)`.
+  Both NPZ formats require unique IDs matching the slice exactly and support shuffled rows.
+  Precomputed features work without Pillow.
+
+For each sampled spot, a shared trainable linear projection gives
+`z_he = z + W_he h`. The model computes queries and keys from `z_he` and uses
+Pij to weight cross-slice DSM. The S1 trainer requires positive `pij_weight`
+and saves input hashes and geometry in `he_audit` in the summary and checkpoint.
+The endpoint decoder still uses molecular `z` alone. The image branch adds no S2
+reference and requires no query target assay.
+
+For general training, set `he_manifest` relative to the YAML file and enable
+`cross_slice` or `multi_slice_multi_omics`. When exporting `correspondence`
+from an image-conditioned model, add `--source-slice a --he-manifest data/demo/he.json`
+for source `a` and provide the target slice as usual. `encode` and `generate`
+need no images.
 
 ### Pij in the general bridge trainer
 
@@ -129,7 +190,7 @@ Each context is one slice and one modality, stored as an AnnData H5AD file.
 The loader expects prepared gene scores and applies library normalization, `log1p`, and training-fitted gene standardization. See [data preparation](https://bxslalala.github.io/SpaLiFT-Tutorial/data.html) for missing contexts, splitting and normalization details.
 
 The general `spalift` CLI writes the following HDF5 exports. The separate
-S2 predictor above writes AnnData H5AD.
+S1 predictor above writes AnnData H5AD.
 
 | Command | Main arrays |
 | --- | --- |

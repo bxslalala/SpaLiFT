@@ -13,7 +13,9 @@ def _mask(mask,x):
 def bridge_loss(model,source,target,source_modality,target_modality,target_slice,*,
                 paired,source_mask=None,target_mask=None,loss_mask=None,
                 schedule=BridgeSchedule(),chunk_size=32,times=None,noise=None,
-                time_generator=None,noise_generator=None):
+                time_generator=None,noise_generator=None,source_he=None,target_he=None):
+    if paired and (source_he is not None or target_he is not None):
+        raise ValueError('H&E conditioning requires an unpaired correspondence task')
     if isinstance(chunk_size,bool) or not isinstance(chunk_size,int) or chunk_size<1:
         raise ValueError("chunk_size must be positive")
     schedule.validate_dtype(source.dtype)
@@ -32,7 +34,7 @@ def bridge_loss(model,source,target,source_modality,target_modality,target_slice
         weights=source.new_ones(len(source))
     else:
         zt=model.encode(clean_target,target_modality,tm)
-        p=model.correspondence(z,zt)
+        p=model.correspondence(z,zt,source_he,target_he)
         si=torch.arange(len(source),device=source.device).repeat_interleave(len(target))
         tj=torch.arange(len(target),device=source.device).repeat(len(source))
         weights=p.flatten()

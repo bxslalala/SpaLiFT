@@ -45,6 +45,31 @@ def full_pass_batches(contexts,batch_size,rng):
     rng.shuffle(batches)
     return batches
 
+def _load_histology(manifest,tasks,audit):
+    from .histology import load_he
+    # Load one image per active slice. Paired contexts can have different row orders.
+    active={c.key:c for family in ('cross_slice','multi_slice_multi_omics')
+            for pair in tasks.get(family,[]) for c in pair}
+    if not active: raise ValueError('he_manifest requires an active cross-slice task')
+    cache={};features={};dim=None
+    for c in active.values():
+        if c.slice not in cache:
+            rows,record=load_he(manifest,c.slice,c.spots,c.coordinates)
+            if dim is not None and dim!=rows.shape[1]: raise ValueError('H&E feature dimensions differ across slices')
+            dim=rows.shape[1]
+            cache[c.slice]=(rows,{spot:i for i,spot in enumerate(c.spots)})
+            audit.append(dict(component='H&E',context=c.key,**record))
+            features[c.key]=rows
+        else:
+            rows,lookup=cache[c.slice]
+            features[c.key]=rows[[lookup[s] for s in c.spots]]
+    return features,dim
+
+def _he_batch(features,a,b,ai,bi,device):
+    if features is None or a.slice==b.slice: return {}
+    return dict(source_he=torch.as_tensor(features[a.key][ai],device=device),
+                target_he=torch.as_tensor(features[b.key][bi],device=device))
+
 def _batch(a,b,paired,split,batch_size,rng,source_indices=None):
     pool=getattr(a,split+'_indices')
     ai=rng.choice(pool,size=min(batch_size,len(pool)),replace=False) if source_indices is None else source_indices
@@ -58,7 +83,7 @@ def _batch(a,b,paired,split,batch_size,rng,source_indices=None):
     return ai,bi
 
 def task_loss(model,pres,task,family,config,modalities,slices,rng,split,source_indices=None,
-              *,mask_rng=None,time_generator=None,noise_generator=None):
+              *,mask_rng=None,time_generator=None,noise_generator=None,he_features=None):
     a,b=task;paired=family in ('reconstruction','masked','cross_modal')
     ai,bi=_batch(a,b,paired,split,config.batch_size,rng,source_indices)
     device=next(model.parameters()).device
@@ -95,7 +120,8 @@ def task_loss(model,pres,task,family,config,modalities,slices,rng,split,source_i
     loss=bridge_loss(model,source,target,modalities.index(a.modality),modalities.index(b.modality),
                        slices.index(b.slice),paired=paired,source_mask=sm,target_mask=tm,loss_mask=lm,
                        schedule=BridgeSchedule(config.peak_scale,config.eps,config.noise_family),
-                       chunk_size=config.pair_chunk_size,time_generator=time_generator,noise_generator=noise_generator)
+                       chunk_size=config.pair_chunk_size,time_generator=time_generator,noise_generator=noise_generator,
+                       **_he_batch(he_features,a,b,ai,bi,device))
     if paired and config.endpoint_weight>0:
         endpoint=model.decode(model.encode(source,modalities.index(a.modality),sm),modalities.index(b.modality))
         selected=tm if lm is None else tm & lm
@@ -196,7 +222,7 @@ def balanced_manifest(tasks,config,rng):
     return rows,execution
 
 
-def _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,config,out):
+def _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,config,out,he_features=None):
     """A separately versioned exact-update experiment path; legacy runs are unchanged."""
     initialization_hash=_state_hash(model)
     stream_seeds=dict(initialization=config.seed,task_batch=config.seed+101,mask=config.seed+102,
@@ -218,7 +244,7 @@ def _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,co
             model.train();logs={k:[] for k in tasks}
             for family,task,indices in execution[start_index:start_index+config.checkpoint_interval]:
                 loss=task_loss(model,pres,task,family,config,modalities,slices,task_rng,'train',indices,
-                               mask_rng=mask_rng,time_generator=time_gen,noise_generator=noise_gen)
+                               mask_rng=mask_rng,time_generator=time_gen,noise_generator=noise_gen,he_features=he_features)
                 optimizer.zero_grad(set_to_none=True)
                 (loss*config.task_weights[family]/mean_weight).backward()
                 norm=torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
@@ -235,7 +261,7 @@ def _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,co
                     for k in range(config.validation_batches):
                         values.append(float(task_loss(model,pres,choices[k%len(choices)],family,config,
                             modalities,slices,vrng,'val',mask_rng=vmrng,
-                            time_generator=vtgen,noise_generator=vngen)))
+                            time_generator=vtgen,noise_generator=vngen,he_features=he_features)))
                     validation[family]=float(np.mean(values))
             value=sum(config.task_weights[k]*v for k,v in validation.items())/sum(config.task_weights[k] for k in tasks)
             record=dict(epoch=block,total_updates=updates,updates=updates-start_index,
@@ -286,6 +312,7 @@ def train(config):
     pres=fit_preprocessors(contexts,config.target_sum)
     tasks=build_tasks(contexts,config.task_weights)
     if not tasks: raise ValueError('no requested task has observed source/target data')
+    he_features,he_dim=(None,0) if config.he_manifest is None else _load_histology(config.he_manifest,tasks,audit)
     modalities=sorted(pres);slices=sorted({c.slice for c in contexts})
     feature_indices=None
     if config.encoder_hvg_count is not None:
@@ -298,7 +325,7 @@ def train(config):
     model=SpaLIFT(len(contexts[0].genes),len(modalities),len(slices),
                   config.latent_dim,config.hidden_dims,config.heads,
                   local_score_skip=config.local_score_skip,score_peak_scale=config.peak_scale,
-                  encoder_feature_indices=feature_indices).to(config.device)
+                  encoder_feature_indices=feature_indices,he_dim=he_dim).to(config.device)
     optimizer=torch.optim.AdamW(model.parameters(),lr=config.learning_rate,weight_decay=config.weight_decay)
     rng=np.random.default_rng(config.seed);families=list(tasks)
     out.mkdir(parents=True,exist_ok=False)
@@ -306,7 +333,7 @@ def train(config):
     source_hashes={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob('*.py')}
     _json(out/'source_hashes.json',source_hashes)
     if config.max_updates is not None:
-        return _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,config,out)
+        return _train_fixed_budget(model,optimizer,contexts,pres,tasks,modalities,slices,config,out,he_features)
     # Preserve the original epoch/full-pass task and NumPy mask scheduling.
     # Optional explicit Torch streams isolate time draws from the chosen noise CDF.
     initialization_hash=_state_hash(model) if config.independent_rng else None
@@ -333,7 +360,7 @@ def train(config):
                         source_indices=None if batch is None else batch[1].tolist(),
                         numpy_rng_before=hashlib.sha256(json.dumps(rng.bit_generator.state,sort_keys=True).encode()).hexdigest()))
                 loss=task_loss(model,pres,task,family,config,modalities,slices,rng,'train',None if batch is None else batch[1],
-                               time_generator=time_generator,noise_generator=noise_generator)
+                               time_generator=time_generator,noise_generator=noise_generator,he_features=he_features)
                 optimizer.zero_grad(set_to_none=True)
                 (loss*config.task_weights[family]/mean_weight).backward()
                 norm=torch.nn.utils.clip_grad_norm_(model.parameters(),5.,error_if_nonfinite=True)
@@ -355,7 +382,7 @@ def train(config):
                     for k in range(config.validation_batches):
                         task=tasks[family][k%len(tasks[family])]
                         values.append(float(task_loss(model,pres,task,family,config,modalities,slices,vrng,'val',
-                                                      time_generator=validation_time,noise_generator=validation_noise)))
+                                                      time_generator=validation_time,noise_generator=validation_noise,he_features=he_features)))
                     validation[family]=float(np.mean(values))
             value=sum(config.task_weights[k]*v for k,v in validation.items())/sum(config.task_weights[k] for k in families)
             record=dict(epoch=epoch+1,train={k:float(np.mean(v)) for k,v in logs.items() if v},
@@ -385,7 +412,8 @@ def train(config):
                 ma=torch.tensor(np.broadcast_to(a.available,x.shape).copy(),device=config.device)
                 mb=torch.tensor(np.broadcast_to(b.available,y.shape).copy(),device=config.device)
                 p=model.correspondence(model.encode(x,modalities.index(a.modality),ma),
-                                       model.encode(y,modalities.index(b.modality),mb))
+                                       model.encode(y,modalities.index(b.modality),mb),
+                                       **_he_batch(he_features,a,b,ai,bi,config.device))
                 entropy[family]=float(-(p*p.clamp_min(1e-12).log()).sum(1).mean())
         result=dict(status='complete',best_epoch=state['epoch'],best_validation_loss=best,
                     active_tasks=families,inactive_tasks=[k for k,v in config.task_weights.items() if v>0 and k not in tasks],

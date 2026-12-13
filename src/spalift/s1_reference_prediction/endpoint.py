@@ -1,4 +1,4 @@
-"""Paired endpoint supervision and source-only prediction for the S2 workflow."""
+"""Paired endpoint supervision and source-only prediction for the S1 workflow."""
 
 import math
 

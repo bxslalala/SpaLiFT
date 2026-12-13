@@ -11,7 +11,7 @@ def mlp(widths):
 
 class SpaLIFT(nn.Module):
     def __init__(self,n_features,n_modalities,n_slices,latent_dim=64,hidden_dims=(512,256),heads=4,
-                 local_score_skip=False,score_peak_scale=.5,encoder_feature_indices=None):
+                 local_score_skip=False,score_peak_scale=.5,encoder_feature_indices=None,he_dim=0):
         super().__init__()
         values=(n_features,n_modalities,n_slices,latent_dim,heads,*hidden_dims)
         if not hidden_dims or any(isinstance(x,bool) or not isinstance(x,int) or x<1 for x in values):
@@ -47,6 +47,22 @@ class SpaLIFT(nn.Module):
         self.query=nn.Linear(latent_dim,latent_dim,bias=False)
         self.key=nn.Linear(latent_dim,latent_dim,bias=False)
         self.register_buffer('time_frequencies', torch.exp(torch.linspace(0,math.log(1000),8)))
+        if type(he_dim) is not int or he_dim < 0:
+            raise ValueError('he_dim must be a nonnegative integer')
+        self.he_dim = he_dim
+        if he_dim:
+            self.architecture['he_dim'] = he_dim
+            self.he_projection = nn.Linear(he_dim, self.latent_dim, bias=False)
+
+    def correspondence_input(self, z, he=None):
+        """Condition only Q/K on the registered morphology of these same rows."""
+        if not self.he_dim:
+            if he is not None:
+                raise ValueError('H&E features supplied to a molecular-only model')
+            return z
+        if he is None or he.shape != (len(z), self.he_dim) or not torch.isfinite(he).all():
+            raise ValueError('expected finite H&E features for every correspondence row')
+        return z + self.he_projection(he.to(z))
 
     def _embedding(self, table, index, rows):
         if isinstance(index,bool) or not isinstance(index,int) or not 0<=index<table.num_embeddings:
@@ -91,7 +107,9 @@ class SpaLIFT(nn.Module):
             return torch.tanh(global_score-torch.nn.functional.softplus(self.local_score_gain)*displacement)
         return global_score
 
-    def correspondence(self,z_source,z_target):
+    def correspondence(self,z_source,z_target,source_he=None,target_he=None):
+        z_source = self.correspondence_input(z_source, source_he)
+        z_target = self.correspondence_input(z_target, target_he)
         d=self.latent_dim//self.heads
         q=self.query(z_source).reshape(-1,self.heads,d).transpose(0,1)
         k=self.key(z_target).reshape(-1,self.heads,d).transpose(0,1)

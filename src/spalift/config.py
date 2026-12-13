@@ -50,6 +50,8 @@ class RunConfig:
     target_sum: float = 1e4
     task_weights: dict = field(default_factory=lambda:{k:1. for k in TASKS})
 
+    he_manifest: str | None = None
+
     @classmethod
     def from_dict(cls,values):
         if not isinstance(values,dict): raise ValueError('configuration must be a mapping')
@@ -67,6 +69,8 @@ class RunConfig:
         # Resolve paths against the configuration, never the caller's current directory.
         for context in obj.contexts:
             context['path']=str((path.parent/context['path']).resolve())
+        if obj.he_manifest is not None:
+            obj.he_manifest=str((path.parent/obj.he_manifest).resolve())
         obj.output_dir=str((path.parent/obj.output_dir).resolve())
         return obj
 
@@ -115,6 +119,8 @@ class RunConfig:
             raise ValueError('unknown task weights')
         if not self.task_weights or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or v<0 for v in self.task_weights.values()) or not any(self.task_weights.values()):
             raise ValueError('task weights must be finite nonnegative with a positive entry')
+        if self.he_manifest is not None and (not isinstance(self.he_manifest,str) or not self.he_manifest.strip()):
+            raise ValueError('he_manifest must be a nonempty path')
         if not isinstance(self.output_dir,str) or not self.output_dir: raise ValueError('output_dir required')
         if not isinstance(self.device,str) or not (self.device=='cpu' or self.device=='cuda' or (self.device.startswith('cuda:') and self.device[5:].isdigit())):
             raise ValueError('device must be cpu or cuda[:index]')
@@ -134,4 +140,5 @@ class RunConfig:
 
     def to_dict(self):
         result=asdict(self);result['hidden_dims']=list(self.hidden_dims)
+        if self.he_manifest is None: result.pop('he_manifest')
         return result

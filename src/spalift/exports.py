@@ -1,6 +1,7 @@
 """Streaming source-indexed artifacts; full correspondence uses every target key."""
 from pathlib import Path
 import hashlib
+import json
 import math
 import torch
 import numpy as np
@@ -23,7 +24,8 @@ def _load_input(path,modality,state):
     return context
 
 def export(checkpoint,*,source_path,source_modality,output_path,kind='generate',
-           target_modality=None,target_slice=None,target_path=None,batch_size=64,steps=None,device='cpu'):
+           target_modality=None,target_slice=None,target_path=None,batch_size=64,steps=None,device='cpu',
+           source_slice=None,he_manifest=None):
     from .trainer import load_run
     out=Path(output_path)
     if out.exists(): raise FileExistsError(f'refusing to overwrite: {out}')
@@ -34,6 +36,11 @@ def export(checkpoint,*,source_path,source_modality,output_path,kind='generate',
     if source_modality not in modalities: raise ValueError('unknown source modality')
     if kind!='encode' and (target_modality not in modalities or target_slice not in slices):
         raise ValueError('target modality/slice must have been observed during training')
+    if he_manifest is not None and (kind!='correspondence' or not model.he_dim):
+        raise ValueError('he_manifest is only used for correspondence with an H&E-trained model')
+    if kind=='correspondence' and model.he_dim and (not source_slice or not he_manifest):
+        raise ValueError('H&E correspondence requires --source-slice and --he-manifest')
+    source_he=target_he=None
     source=_load_input(source_path,source_modality,state)
     if not np.array_equal(source.available,pres[source_modality].available): raise ValueError('source availability differs from checkpoint')
     target=None
@@ -41,15 +48,25 @@ def export(checkpoint,*,source_path,source_modality,output_path,kind='generate',
         if target_path is None: raise ValueError('correspondence requires target_path')
         target=_load_input(target_path,target_modality,state)
         if not np.array_equal(target.available,pres[target_modality].available): raise ValueError('target availability differs from checkpoint')
+        if model.he_dim:
+            from .histology import load_he
+            source_he,source_audit=load_he(he_manifest,source_slice,source.spots,source.coordinates)
+            target_he,target_audit=load_he(he_manifest,target_slice,target.spots,target.coordinates)
+            if source_he.shape[1]!=model.he_dim or target_he.shape[1]!=model.he_dim:
+                raise ValueError('H&E feature dimension differs from checkpoint')
     n=len(source.spots);am=modalities.index(source_modality)
     bm=None if kind=='encode' else modalities.index(target_modality)
     bs=None if kind=='encode' else slices.index(target_slice)
+    def correspondence_rows(z,features,start):
+        he=None if features is None else torch.as_tensor(features[start:start+len(z)],device=device)
+        return model.correspondence_input(z,he)
     def latent_rows(context,modality):
         pieces=[]
         for start in range(0,len(context.spots),batch_size):
             x=torch.tensor(context.batch(np.arange(start,min(start+batch_size,len(context.spots))),pres[modality]),device=device)
             mask=torch.tensor(np.broadcast_to(context.available,x.shape).copy(),device=device)
-            pieces.append(model.encode(x,modalities.index(modality),mask).cpu())
+            z=model.encode(x,modalities.index(modality),mask)
+            pieces.append(correspondence_rows(z,target_he,start).cpu())
         return torch.cat(pieces)
     with torch.no_grad():
         target_z=latent_rows(target,target_modality) if target is not None else None
@@ -75,6 +92,8 @@ def export(checkpoint,*,source_path,source_modality,output_path,kind='generate',
                 f.attrs['eps']=state['config']['eps'];f.attrs['peak_scale']=state['config']['peak_scale']
                 f.attrs['output_units']='standardized and unclipped continuous log-normalized; not raw counts'
             else:
+                if model.he_dim:
+                    f.attrs['he_audit']=json.dumps(dict(source=source_audit,target=target_audit))
                 _strings(f,'target_spots',target.spots)
                 f.attrs['target_path']=str(Path(target_path).resolve())
                 f.attrs['target_modality']=target_modality
@@ -97,7 +116,7 @@ def export(checkpoint,*,source_path,source_modality,output_path,kind='generate',
                     # Two passes over target chunks give exact per-head softmax denominators
                     # without allocating an N_source x N_target GPU matrix.
                     h=model.heads;d=model.latent_dim//h
-                    q=model.query(z).reshape(-1,h,d).transpose(0,1)
+                    q=model.query(correspondence_rows(z,source_he,start)).reshape(-1,h,d).transpose(0,1)
                     lognorm=torch.full((h,len(z)),float('-inf'),device=device)
                     for j in range(0,len(target_z),batch_size):
                         k=model.key(target_z[j:j+batch_size].to(device)).reshape(-1,h,d).transpose(0,1)

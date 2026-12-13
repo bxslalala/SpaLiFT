@@ -1,4 +1,4 @@
-"""Train one S2-reference predictor and export profiles on the query spots."""
+"""Train one S1-only predictor and export profiles on the query spots."""
 
 import argparse
 from pathlib import Path
@@ -24,9 +24,12 @@ def _export_query(bundle, summary, output_dir, device):
     source = query.modality
     target = TASK_LAYOUTS[state["direction"]]["forbidden_key"].split("/")[1]
     pres = bundle["preprocessors"]
-    x = pres[source].transform(query.matrix)
-    raw = predict(model, x, source, target, query.available, device)
-    values = np.maximum(pres[target].inverse(raw), 0.)
+    values = np.empty(query.matrix.shape, dtype=np.float32)
+    for start in range(0, len(query.spots), 64):
+        rows = slice(start, start + 64)
+        x = pres[source].transform(query.matrix[rows])
+        raw = predict(model, x, source, target, query.available, device)
+        values[rows] = np.maximum(pres[target].inverse(raw), 0.)
     support = state["training_target_nonzero"].numpy()
     values[:, ~support] = 0.
     if not np.isfinite(values).all():
@@ -47,12 +50,14 @@ def _export_query(bundle, summary, output_dir, device):
         "source_modality": source,
         "target_modality": target,
         "query_key": state["query_key"],
-        "s2_reference": state["reference_slice"],
+        "paired_slices": state["paired_slices"],
         "seed": state["seed"],
         "step": state["step"],
         "pij_weight": state["pij_weight"],
         "pij_updates": state["pij_updates"],
     }
+    if model.he_dim:
+        result.uns["prediction"]["he_dim"] = model.he_dim
     result.write_h5ad(output_dir / "prediction.h5ad", compression="gzip", compression_opts=1)
 
 
@@ -63,11 +68,11 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--s2-sampling-weight", type=float, default=.5)
     parser.add_argument("--max-updates", type=int, default=1800)
     parser.add_argument("--validation-interval", type=int, default=100)
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=100)
+    parser.add_argument("--he-manifest", type=Path, help="Registered S1 H&E images or spot features for Q/K")
     parser.add_argument("--pij-weight", type=float, default=DEFAULT_PIJ_WEIGHT,
                         help="Cross-slice DSM weight (default: %(default)s). Set to 0 to disable Pij.")
     args = parser.parse_args(argv)
@@ -81,10 +86,13 @@ def main(argv=None):
     torch.set_num_threads(min(8, torch.get_num_threads()))
     bundle = prepare_task(args.data_dir.resolve(), args.direction)
     summary = train_task(
-        bundle, args.output_dir, seed=args.seed, s2_sampling_weight=args.s2_sampling_weight,
+        bundle, args.output_dir, seed=args.seed,
         max_updates=args.max_updates, validation_interval=args.validation_interval,
-        patience=args.patience, warmup=args.warmup, device=args.device, pij_weight=args.pij_weight,
+        patience=args.patience, warmup=args.warmup, device=args.device, pij_weight=args.pij_weight, he_manifest=args.he_manifest,
     )
+    if torch.device(args.device).type == "cuda":
+        # Release the optimizer's cached buffers before reloading the selected model.
+        torch.cuda.empty_cache()
     _export_query(bundle, summary, args.output_dir, args.device)
     print(f"Saved {args.output_dir / 'prediction.h5ad'} (Pij updates at selection: {summary['best']['pij_updates']})")
 

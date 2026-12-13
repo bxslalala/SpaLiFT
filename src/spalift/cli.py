@@ -24,7 +24,10 @@ def main(argv=None):
             p.add_argument('--target-modality',required=True,choices=['rna','atac'])
             p.add_argument('--target-slice',required=True)
         if name=='generate': p.add_argument('--steps',type=int)
-        if name=='correspondence': p.add_argument('--target',required=True)
+        if name=='correspondence':
+            p.add_argument('--target',required=True)
+            p.add_argument('--source-slice',help='Source slice ID in the H&E manifest')
+            p.add_argument('--he-manifest',help='JSON manifest required for H&E-enabled correspondence')
     args=parser.parse_args(argv)
     torch.set_num_threads(min(4,torch.get_num_threads()))
     if args.command=='train':
@@ -39,6 +42,7 @@ def main(argv=None):
         result=export(args.checkpoint,source_path=args.source,source_modality=args.source_modality,
                       output_path=args.output,kind=args.command,device=args.device,batch_size=args.batch_size,
                       target_modality=getattr(args,'target_modality',None),target_slice=getattr(args,'target_slice',None),
+                      source_slice=getattr(args,'source_slice',None),he_manifest=getattr(args,'he_manifest',None),
                       target_path=getattr(args,'target',None),steps=getattr(args,'steps',None))
         print(result)
     return 0

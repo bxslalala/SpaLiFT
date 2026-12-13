@@ -1,9 +1,7 @@
-"""Seven-context S2 reference preparation with explicit, separate sample identities.
+"""Prepare each direction from two paired S1 slices and one S1 query source.
 
-Each task contains three paired anchors and one observed query modality. Full
-sample IDs such as ``13_S1`` and ``13_S2`` remain distinct even when barcodes or
-coordinates coincide. Pair alignment happens only within a declared sample.
-Only X, identities, spatial coordinates and annotation availability are read.
+Pair alignment is confined to one sample. Only X, identities, spatial
+coordinates and annotation availability are read.
 """
 from __future__ import annotations
 
@@ -20,14 +18,12 @@ VARIANCE_EPSILON = 1e-12
 
 TASK_LAYOUTS = {
     "rna_to_atac": {
-        "paired_slices": ("11_S1", "18_S1", "13_S2"),
+        "paired_slices": ("11_S1", "18_S1"),
         "query_key": "13_S1/rna", "forbidden_key": "13_S1/atac",
-        "reference_slice": "13_S2",
     },
     "atac_to_rna": {
-        "paired_slices": ("11_S1", "13_S1", "18_S2"),
+        "paired_slices": ("11_S1", "13_S1"),
         "query_key": "18_S1/atac", "forbidden_key": "18_S1/rna",
-        "reference_slice": "18_S2",
     },
 }
 
@@ -48,8 +44,8 @@ def _block_ids(coordinates: np.ndarray) -> np.ndarray:
 def spatial_block_split(coords: np.ndarray, seed: int = 20261013) -> dict[str, np.ndarray]:
     """Split a shuffled 4 x 4 grid into approximately 60/20/20% of spots.
 
-    This reproduces the original spatial validation partition. S2 training
-    later merges the two other partitions, keeping each block intact.
+    This reproduces the original spatial validation partition. Training
+    merges the two other partitions, keeping each block intact.
     """
     block_ids = _block_ids(coords)
     blocks, counts = np.unique(block_ids, return_counts=True)
@@ -147,17 +143,11 @@ def _path(directory: Path, key: str) -> Path:
 
 def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
                  hvg_count: int = 3000) -> dict:
-    """Prepare seven visible contexts with direction-specific preprocessing.
+    """Fit preprocessing on the five observed contexts for this task.
 
-    Context keys use full sample IDs. Paired train indices combine prior train
-    and test blocks, validation retains prior validation blocks, and every test
-    index array is empty. The query source uses all its observed rows for fit.
-    Main evaluation masks cover annotation availability; supported masks use
-    pooled positive variance from all three paired training sets only.
-
-    ``slice_ids`` maps the four sorted sample names to 0..3. Validation weights
-    are fixed at 0.6 for the S2 reference and 0.2 for each S1 anchor. ``audit``
-    records these contracts and fingerprints already-loaded canonical values.
+    Keep the original spatial validation blocks and train on the remaining
+    blocks. All observed query rows contribute to source preprocessing only.
+    Training support and validation scores use the two paired slices.
     """
     if direction not in TASK_LAYOUTS:
         raise ValueError("direction must be rna_to_atac or atac_to_rna")
@@ -166,12 +156,12 @@ def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
     directory = Path(data_dir)
     layout = TASK_LAYOUTS[direction]
     paired_slices = list(layout["paired_slices"])
-    query_key, reference_slice = layout["query_key"], layout["reference_slice"]
+    query_key = layout["query_key"]
     visible_keys = [f"{sample_id}/{modality}" for sample_id in paired_slices for modality in ["rna", "atac"]]
     visible_keys.append(query_key)
     sample_names = sorted({key.split("/")[0] for key in visible_keys})
     slice_ids = {sample_id: index for index, sample_id in enumerate(sample_names)}
-    validation_weights = {sample_id: .6 if sample_id == reference_slice else .2 for sample_id in paired_slices}
+    validation_weights = {sample_id: 1.0 / len(paired_slices) for sample_id in paired_slices}
     specs = []
     for key in visible_keys:
         sample_id, modality = key.split("/")
@@ -197,7 +187,7 @@ def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
             context.test_indices = split["test"].copy()
         block_ids = _block_ids(rna.coordinates)
         splits[sample_id] = {
-            "role": "paired_S2_reference" if sample_id == reference_slice else "paired_S1_anchor",
+            "role": "paired_S1_reference",
             "grid": [GRID_SIZE, GRID_SIZE],
             "occupied_blocks": int(len(np.unique(block_ids))),
             "method": "sample-specific prior coordinate-block train plus test; prior validation preserved",
@@ -229,12 +219,12 @@ def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
         hvg_by_modality[modality] = candidates[ranking[:hvg_count]].astype(np.int64)
     hvg_indices = np.unique(np.concatenate(list(hvg_by_modality.values()))).astype(np.int64)
     audit = {
-        "protocol": "s2-reference-prediction-v1",
+        "protocol": "s1-reference-prediction-v1",
         "direction": direction, "seed": int(seed),
         "paired_slices": paired_slices.copy(), "query_key": query_key,
-        "reference_slice": reference_slice, "slice_ids": slice_ids.copy(),
+        "slice_ids": slice_ids.copy(),
         "validation_weights": validation_weights.copy(),
-        "sample_identity_rule": "full S1/S2 sample ID plus barcode; pair only within declared sample",
+        "sample_identity_rule": "full S1 sample ID plus barcode; pair only within declared sample",
         "visible_contexts": visible_keys,
         "forbidden_context": layout["forbidden_key"],
         "forbidden_path": str(_path(directory, layout["forbidden_key"])),
@@ -259,7 +249,7 @@ def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
         },
         "evaluation": {
             "mask_source": "all annotation-available genes, independent of training expression",
-            "supported_mask_source": "positive log-normalized variance in three pooled paired training sets only",
+            "supported_mask_source": "positive log-normalized variance in two pooled paired training sets only",
             "variance_epsilon": VARIANCE_EPSILON,
             "gene_counts": {key: int(mask.sum()) for key, mask in evaluation_masks.items()},
             "supported_gene_counts": {key: int(mask.sum()) for key, mask in supported_masks.items()},
@@ -268,5 +258,5 @@ def prepare_task(data_dir: str | Path, direction: str, seed: int = 20261013,
     return dict(contexts=contexts, preprocessors=preprocessors, hvg_indices=hvg_indices,
                 evaluation_masks=evaluation_masks, supported_evaluation_masks=supported_masks,
                 paired_slices=paired_slices, query_key=query_key, direction=direction,
-                reference_slice=reference_slice, slice_ids=slice_ids,
+                slice_ids=slice_ids,
                 validation_weights=validation_weights, audit=audit)

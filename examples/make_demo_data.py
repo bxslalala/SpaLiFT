@@ -4,6 +4,7 @@ This is a software example, not a simulated biological benchmark.
 """
 
 import argparse
+import json
 from pathlib import Path
 
 import torch  # Import before AnnData to support the tested Windows runtime.
@@ -15,13 +16,18 @@ import scipy.sparse as sp
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--s2", action="store_true", help="Create inputs for both S2 prediction directions.")
+    parser.add_argument("--s1", action="store_true", help="Create inputs for both independent S1 prediction directions.")
+    parser.add_argument("--he", action="store_true", help="Add registered synthetic RGB test patterns for Q/K.")
     args = parser.parse_args()
-    default_dir = "s2_demo" if args.s2 else "demo"
+    default_dir = "s1_demo" if args.s1 else "demo"
     output = args.output_dir or Path(__file__).resolve().parents[1] / "data" / default_dir
-    samples = ("11_S1", "13_S1", "18_S1", "13_S2", "18_S2") if args.s2 else ("a", "b")
-    suffixes = {"rna": "spatial_rna", "atac": "genescore_spatial_rna"} if args.s2 else {"rna": "rna", "atac": "atac"}
+    samples = ("11_S1", "13_S1", "18_S1") if args.s1 else ("a", "b")
+    suffixes = {"rna": "spatial_rna", "atac": "genescore_spatial_rna"} if args.s1 else {"rna": "rna", "atac": "atac"}
     files = [output / f"{sid}_{suffix}.h5ad" for sid in samples for suffix in suffixes.values()]
+    if args.he:
+        from PIL import Image
+        files.extend(output / f"{sid}.png" for sid in samples)
+        files.append(output / "he.json")
     if any(path.exists() for path in files):
         parser.error("Demo files already exist; use a new --output-dir to avoid overwriting.")
     output.mkdir(parents=True, exist_ok=True)
@@ -40,12 +46,20 @@ def main():
                 paired_rna = data.X.copy()
             else:
                 data.var["genescore_annotation_available"] = np.ones(32, dtype=bool)
-                if not args.s2:
+                if not args.s1:
                     data.layers["spatial_rna"] = paired_rna
             data.uns["description"] = "Artificial SpaLIFT software demonstration; not biological data."
             path = output / f"{sid}_{suffixes[modality]}.h5ad"
             data.write_h5ad(path)
             print(path)
+    if args.he:
+        manifest = {}
+        for sid in samples:
+            # Artificial color tiles with centers on the same grid as the assays.
+            tiles = rng.integers(0, 256, size=(4, 6, 3), dtype=np.uint8)
+            Image.fromarray(tiles.repeat(32, 0).repeat(32, 1)).save(output / f"{sid}.png")
+            manifest[sid] = dict(image=f"{sid}.png", scale=32, offset=[16, 16], patch_size=32)
+        (output / "he.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return 0
 
 

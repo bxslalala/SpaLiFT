@@ -19,6 +19,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+histology = ["Pillow>=9"]
 clustering = [
   "scikit-learn>=1.1.3,<2",
   "igraph>=0.11.8,<0.12",
