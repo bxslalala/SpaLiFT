@@ -10,7 +10,7 @@ import pandas as pd
 
 from .data import TASK_LAYOUTS, prepare_task
 from .endpoint import predict
-from .training import load_prediction_model, train_task, validate_pij
+from .training import DEFAULT_PIJ_WEIGHT, load_prediction_model, train_task, validate_pij
 
 
 def _export_query(bundle, summary, output_dir, device):
@@ -68,8 +68,8 @@ def main(argv=None):
     parser.add_argument("--validation-interval", type=int, default=100)
     parser.add_argument("--patience", type=int, default=5)
     parser.add_argument("--warmup", type=int, default=100)
-    parser.add_argument("--pij-weight", type=float, default=0.,
-                        help="Weight of the additional cross-slice DSM term. Use 0.05 to enable it or 0 to omit it.")
+    parser.add_argument("--pij-weight", type=float, default=DEFAULT_PIJ_WEIGHT,
+                        help="Cross-slice DSM weight (default: %(default)s). Set to 0 to disable Pij.")
     args = parser.parse_args(argv)
     if args.output_dir.exists():
         parser.error(f"output directory already exists: {args.output_dir}")

@@ -45,16 +45,18 @@ def test_pij_trains_projections_and_preserves_paired_supervision(tmp_path, direc
     bundle = prepare_task(tmp_path, direction)
     options = dict(seed=7, device="cpu", hidden_dims=(16, 8), max_updates=6,
                    warmup=2, validation_interval=1, patience=1)
-    train_task(bundle, tmp_path / "default", **options)
-    summary = train_task(bundle, tmp_path / "enabled", pij_weight=.05, **options)
-    default, _ = load_prediction_model(tmp_path / "default/best_prediction.pt", "cpu")
-    enabled, state = load_prediction_model(tmp_path / "enabled/best_prediction.pt", "cpu")
+    train_task(bundle, tmp_path / "disabled", pij_weight=0, **options)
+    summary = train_task(bundle, tmp_path / "default", **options)
+    disabled, off_state = load_prediction_model(tmp_path / "disabled/best_prediction.pt", "cpu")
+    enabled, state = load_prediction_model(tmp_path / "default/best_prediction.pt", "cpu")
+    assert off_state["pij_weight"] == 0 and off_state["pij_updates"] == 0
+    assert state["pij_weight"] == summary["pij_weight"] == 0.05
     with torch.random.fork_rng(devices=[]):
         torch.manual_seed(7)
         initial = SpaLIFT(**state["architecture"])
     for name in ("query.weight", "key.weight"):
         before = initial.state_dict()[name]
-        assert torch.equal(default.state_dict()[name], before)
+        assert torch.equal(disabled.state_dict()[name], before)
         delta = enabled.state_dict()[name] - before
         assert torch.isfinite(delta).all() and delta.abs().max() > 1e-6
     assert state["step"] == 6  # The first eligible update follows two warmup steps.
@@ -69,22 +71,28 @@ def test_rejects_run_that_would_never_use_pij(tmp_path):
     write_observed(tmp_path, "rna_to_atac")
     bundle = prepare_task(tmp_path, "rna_to_atac")
     with pytest.raises(ValueError, match="pij"):
-        train_task(bundle, tmp_path / "invalid", device="cpu", pij_weight=.05,
+        train_task(bundle, tmp_path / "invalid", device="cpu",
                    warmup=2, max_updates=5)
 
 
-def test_cli_exports_predictions_on_query_spots(tmp_path):
+@pytest.mark.parametrize("args,weight,updates", [
+    ([], 0.05, 1),
+    (["--pij-weight", "0"], 0, 0),
+])
+def test_cli_exports_predictions_on_query_spots(tmp_path, args, weight, updates):
     write_observed(tmp_path, "rna_to_atac")
     out = tmp_path / "run"
     subprocess.run([
         sys.executable, "-m", "spalift.s2_reference_prediction",
         "--data-dir", str(tmp_path), "--direction", "rna_to_atac",
         "--output-dir", str(out), "--device", "cpu", "--warmup", "0",
-        "--max-updates", "4", "--validation-interval", "4", "--pij-weight", "0.05",
+        "--max-updates", "4", "--validation-interval", "4", *args,
     ], check=True)
     summary = json.loads((out / "training_summary.json").read_text(encoding="utf-8"))
-    assert summary["pij_weight"] == .05 and summary["best"]["pij_updates"] == 1
+    assert summary["pij_weight"] == weight and summary["best"]["pij_updates"] == updates
     prediction = ad.read_h5ad(out / "prediction.h5ad")
+    assert prediction.uns["prediction"]["pij_weight"] == weight
+    assert prediction.uns["prediction"]["pij_updates"] == updates
     assert prediction.shape == (7, 8)
     assert prediction.obs_names.tolist() == [f"13_S1_{i}" for i in range(7)]
     assert np.isfinite(prediction.X).all()

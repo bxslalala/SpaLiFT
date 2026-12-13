@@ -14,6 +14,7 @@ from .endpoint import MODALITY_IDS, input_dropout_mask, predict, prediction_loss
 
 
 BRIDGE_INTERVAL = 4
+DEFAULT_PIJ_WEIGHT = 0.05
 PIJ_BATCH_SIZE = 8  # Up to 8 x 8 pairs, like the 64 terms of a paired DSM step.
 
 
@@ -168,12 +169,12 @@ def validate_pij(pij_weight, max_updates, warmup):
 
 def train_task(bundle, output_dir, seed=42, s2_sampling_weight=.5, max_updates=1800,
                validation_interval=100, patience=5, warmup=100, device="cuda", hidden_dims=(512, 256),
-               *, pij_weight=0.):
+               *, pij_weight=DEFAULT_PIJ_WEIGHT):
     """Fit one direction and seed from the seven observed contexts.
 
-    A positive pij_weight adds a differentiable bridge between independent
-    query-source and S2 target batches after warmup. The paired objectives
-    still use the observed spot identities within each reference.
+    By default, training adds a differentiable bridge between independent
+    query-source and S2 target batches after warmup. Set pij_weight=0 to
+    disable this term while keeping the paired objectives.
     """
     for name, value in (("max_updates", max_updates), ("validation_interval", validation_interval), ("patience", patience)):
         if type(value) != int or value < 1:

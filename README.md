@@ -59,8 +59,8 @@ synthetic data and train both directions separately.
 
 ```bash
 python examples/make_demo_data.py --s2
-python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction rna_to_atac --output-dir outputs/s2_rna_to_atac --device cpu --pij-weight 0.05 --warmup 0 --max-updates 8 --validation-interval 4
-python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction atac_to_rna --output-dir outputs/s2_atac_to_rna --device cpu --pij-weight 0.05 --warmup 0 --max-updates 8 --validation-interval 4
+python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction rna_to_atac --output-dir outputs/s2_rna_to_atac --device cpu --warmup 0 --max-updates 8 --validation-interval 4
+python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction atac_to_rna --output-dir outputs/s2_atac_to_rna --device cpu --warmup 0 --max-updates 8 --validation-interval 4
 ```
 
 Each direction reads seven H5AD files. Paired samples supply both modalities.
@@ -74,13 +74,15 @@ sample needs at least five occupied blocks on a 4 × 4 spatial grid.
 | `rna_to_atac` | 11_S1, 18_S1, 13_S2 | 13_S1 RNA | 13_S2 ATAC |
 | `atac_to_rna` | 11_S1, 13_S1, 18_S2 | 18_S1 ATAC | 18_S2 RNA |
 
-Set `--pij-weight` to a positive value to add cross-slice denoising score
-matching (DSM) alongside paired supervision. Every fourth update after
+The S2 predictor enables Pij-weighted cross-slice denoising score matching
+(DSM) by default. Both the CLI and Python `train_task` use a weight of
+`0.05`. To disable this term, pass `--pij-weight 0` or `pij_weight=0`.
+Paired supervision remains active in both cases. Every fourth update after
 warmup, the trainer independently draws up to eight query spots and eight
 S2 training spots. The mean of four row-normalized attention heads gives
 the pair weights. The extra term is
 `pij_weight * sum(Pij * loss_ij) / sum(Pij)`. Gradients update both query
-and key projections. Zero (the default) omits this additional loss.
+and key projections.
 
 For a full run, omit the three short-run options `--warmup`, `--max-updates`
 and `--validation-interval`. The defaults are 100, 1800 and 100 respectively.
