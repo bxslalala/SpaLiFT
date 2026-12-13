@@ -14,19 +14,20 @@ import scipy.sparse as sp
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--output-dir", type=Path,
-        default=Path(__file__).resolve().parents[1] / "data" / "demo",
-    )
+    parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--s2", action="store_true", help="Create inputs for both S2 prediction directions.")
     args = parser.parse_args()
-    files = [args.output_dir / f"{sid}_{modality}.h5ad"
-             for sid in ("a", "b") for modality in ("rna", "atac")]
+    default_dir = "s2_demo" if args.s2 else "demo"
+    output = args.output_dir or Path(__file__).resolve().parents[1] / "data" / default_dir
+    samples = ("11_S1", "13_S1", "18_S1", "13_S2", "18_S2") if args.s2 else ("a", "b")
+    suffixes = {"rna": "spatial_rna", "atac": "genescore_spatial_rna"} if args.s2 else {"rna": "rna", "atac": "atac"}
+    files = [output / f"{sid}_{suffix}.h5ad" for sid in samples for suffix in suffixes.values()]
     if any(path.exists() for path in files):
         parser.error("Demo files already exist; use a new --output-dir to avoid overwriting.")
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(42)
     coordinates = np.column_stack((np.arange(24) % 6, np.arange(24) // 6))
-    for sid in ("a", "b"):
+    for sid in samples:
         rates = rng.gamma(2.0, 1.5, size=(24, 32)) + 0.5
         for modality in ("rna", "atac"):
             values = rng.poisson(rates).astype(np.float32)
@@ -39,9 +40,10 @@ def main():
                 paired_rna = data.X.copy()
             else:
                 data.var["genescore_annotation_available"] = np.ones(32, dtype=bool)
-                data.layers["spatial_rna"] = paired_rna
+                if not args.s2:
+                    data.layers["spatial_rna"] = paired_rna
             data.uns["description"] = "Artificial SpaLIFT software demonstration; not biological data."
-            path = args.output_dir / f"{sid}_{modality}.h5ad"
+            path = output / f"{sid}_{suffixes[modality]}.h5ad"
             data.write_h5ad(path)
             print(path)
     return 0

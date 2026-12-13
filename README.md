@@ -51,6 +51,67 @@ Training and exports refuse to overwrite existing destinations. For another trai
 spalift train --config configs/demo.yaml --output-dir outputs/demo_repeat
 ```
 
+## S2-reference prediction with Pij
+
+Use [the S2 predictor](src/spalift/s2_reference_prediction) to train one
+direction and one seed per run. The following short CPU examples create
+synthetic data and train both directions separately.
+
+```bash
+python examples/make_demo_data.py --s2
+python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction rna_to_atac --output-dir outputs/s2_rna_to_atac --device cpu --pij-weight 0.05 --warmup 0 --max-updates 8 --validation-interval 4
+python -m spalift.s2_reference_prediction --data-dir data/s2_demo --direction atac_to_rna --output-dir outputs/s2_atac_to_rna --device cpu --pij-weight 0.05 --warmup 0 --max-updates 8 --validation-interval 4
+```
+
+Each direction reads seven H5AD files. Paired samples supply both modalities.
+The query supplies only the observed source modality, even if its target
+file is present. Use `<sample>_spatial_rna.h5ad` for RNA and
+`<sample>_genescore_spatial_rna.h5ad` for ATAC gene scores. Each paired
+sample needs at least five occupied blocks on a 4 × 4 spatial grid.
+
+| Direction | Paired samples | Query source | Target candidates for Pij |
+| --- | --- | --- | --- |
+| `rna_to_atac` | 11_S1, 18_S1, 13_S2 | 13_S1 RNA | 13_S2 ATAC |
+| `atac_to_rna` | 11_S1, 13_S1, 18_S2 | 18_S1 ATAC | 18_S2 RNA |
+
+Set `--pij-weight` to a positive value to add cross-slice denoising score
+matching (DSM) alongside paired supervision. Every fourth update after
+warmup, the trainer independently draws up to eight query spots and eight
+S2 training spots. The mean of four row-normalized attention heads gives
+the pair weights. The extra term is
+`pij_weight * sum(Pij * loss_ij) / sum(Pij)`. Gradients update both query
+and key projections. Zero (the default) omits this additional loss.
+
+For a full run, omit the three short-run options `--warmup`, `--max-updates`
+and `--validation-interval`. The defaults are 100, 1800 and 100 respectively.
+With Pij enabled, the first cross-slice update occurs at step 104 and only
+checkpoints trained with Pij are eligible for selection. Check
+`best.pij_updates` in `training_summary.json` for the selected model.
+
+The run saves `best_prediction.pt`, `data_access_and_splits.json`,
+`history.json`, `training_summary.json` and `prediction.h5ad`. The selected
+endpoint decoder uses only query source profiles at prediction time.
+`prediction.h5ad` retains the query spot order and coordinates. Its `X`
+contains nonnegative predictions on the log1p scale at a library size of
+10,000. Unavailable genes and genes with no training signal are set to zero.
+
+### Pij in the general bridge trainer
+
+After creating the demo data, run this example to withhold ATAC on slice
+`a` and use slice `b` as a paired reference.
+
+```bash
+python -m spalift train --config configs/cross_modal_pij.yaml
+python -m spalift generate --checkpoint outputs/cross_modal_pij/checkpoint.pt --source data/demo/a_rna.h5ad --source-modality rna --target-modality atac --target-slice a --output outputs/cross_modal_pij/a_atac_predicted.h5
+```
+
+The `cross_modal` task uses known spot pairs within `b`.
+`multi_slice_multi_omics` learns query/key weights Pij between observed
+`a/rna` and `b/atac` spots and uses them to weight the cross-slice score loss.
+Check `active_tasks` and `attention_entropy` in `summary.json` for this task.
+Generation uses only the source profile and the requested target context.
+The separate `correspondence` command requires two observed inputs.
+
 ## Inputs and outputs
 
 Each context is one slice and one modality, stored as an AnnData H5AD file.
@@ -65,7 +126,8 @@ Each context is one slice and one modality, stored as an AnnData H5AD file.
 
 The loader expects prepared gene scores and applies library normalization, `log1p`, and training-fitted gene standardization. See [data preparation](https://bxslalala.github.io/SpaLiFT-Tutorial/data.html) for missing contexts, splitting and normalization details.
 
-Exports are standard HDF5 files, not AnnData H5AD files:
+The general `spalift` CLI writes the following HDF5 exports. The separate
+S2 predictor above writes AnnData H5AD.
 
 | Command | Main arrays |
 | --- | --- |

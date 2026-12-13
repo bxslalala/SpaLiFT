@@ -1,0 +1,22 @@
+# Predict a/atac using a/rna and a paired reference slice b.
+# The missing a/atac file is deliberately absent from the input list.
+contexts:
+  - {slice: "b", modality: rna, path: ../data/demo/b_rna.h5ad}
+  - {slice: "b", modality: atac, path: ../data/demo/b_atac.h5ad}
+  - {slice: "a", modality: rna, path: ../data/demo/a_rna.h5ad}
+output_dir: ../outputs/cross_modal_pij
+device: cpu
+seed: 42
+latent_dim: 64
+heads: 4
+hidden_dims: [64, 32]
+batch_size: 8
+pair_chunk_size: 32
+epochs: 2
+steps_per_epoch: 12
+reverse_steps: 8
+endpoint_weight: 1.0
+task_weights:
+  reconstruction: 1.0
+  cross_modal: 1.0             # Known spot pairs within b.
+  multi_slice_multi_omics: 1.0 # Pij-weighted DSM between a/rna and b/atac.
